@@ -3,8 +3,11 @@ package com.parking.server.handler;
 import com.parking.common.Protocol;
 import com.parking.server.DbLoader;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.Properties;
 
 /** Add employees and list them. */
@@ -26,37 +29,55 @@ public class EmployeeHandlers {
     }
 
     public String addEmployee(Properties params, Properties files) throws SQLException {
-        String employeeid = params.getProperty("employeeid");
-        String filename = fileSaver.save(files, params, "photo", PHOTO_DIR);
-
-        ResultSet rs = DbLoader.executeQuery("select * from employee where empid='" + employeeid + "'");
-        if (rs.next()) {
-            return Protocol.FAILED;
+        String employeeId = params.getProperty("employeeid");
+        try (Connection connection = DbLoader.openConnection()) {
+            try (PreparedStatement check = connection.prepareStatement("SELECT 1 FROM employee WHERE empid = ?")) {
+                check.setString(1, employeeId);
+                try (ResultSet result = check.executeQuery()) {
+                    if (result.next()) {
+                        return Protocol.FAILED;
+                    }
+                }
+            }
+            String filename = fileSaver.save(files, params, "photo", PHOTO_DIR);
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "INSERT INTO employee (empid, name, fathername, password, photo, address, mobileno) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+                statement.setString(1, employeeId);
+                statement.setString(2, params.getProperty("name"));
+                statement.setString(3, params.getProperty("fathername"));
+                statement.setString(4, params.getProperty("password"));
+                statement.setString(5, PHOTO_DIR + "/" + filename);
+                statement.setString(6, params.getProperty("address"));
+                statement.setString(7, params.getProperty("mobile"));
+                statement.executeUpdate();
+                return Protocol.SUCCESS;
+            } catch (SQLIntegrityConstraintViolationException e) {
+                // A concurrent request may have inserted the same ID after the initial check.
+                if (e.getErrorCode() == 1062) {
+                    return Protocol.FAILED;
+                }
+                throw e;
+            }
         }
-        rs.moveToInsertRow();
-        rs.updateString("empid", employeeid);
-        rs.updateString("name", params.getProperty("name"));
-        rs.updateString("fathername", params.getProperty("fathername"));
-        rs.updateString("password", params.getProperty("password"));
-        rs.updateString("photo", PHOTO_DIR + "/" + filename);
-        rs.updateString("address", params.getProperty("address"));
-        rs.updateString("mobileno", params.getProperty("mobile"));
-        rs.insertRow();
-        return Protocol.SUCCESS;
     }
 
     public String allEmployees(Properties params, Properties files) throws SQLException {
         StringBuilder answer = new StringBuilder();
-        ResultSet rs = DbLoader.executeQuery("select * from employee");
-        while (rs.next()) {
-            answer.append(String.join(Protocol.FIELD,
-                            rs.getString("empid"),
-                            rs.getString("name"),
-                            rs.getString("fathername"),
-                            rs.getString("mobileno"),
-                            rs.getString("address"),
-                            rs.getString("photo")))
-                    .append(Protocol.ROW);
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT empid, name, fathername, mobileno, address, photo FROM employee");
+             ResultSet result = statement.executeQuery()) {
+            while (result.next()) {
+                answer.append(String.join(Protocol.FIELD,
+                                result.getString("empid"),
+                                result.getString("name"),
+                                result.getString("fathername"),
+                                result.getString("mobileno"),
+                                result.getString("address"),
+                                result.getString("photo")))
+                        .append(Protocol.ROW);
+            }
         }
         return answer.toString();
     }

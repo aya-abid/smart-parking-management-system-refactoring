@@ -3,8 +3,11 @@ package com.parking.server.handler;
 import com.parking.common.Protocol;
 import com.parking.server.DbLoader;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Properties;
@@ -13,62 +16,78 @@ import java.util.Properties;
 public class ParkingHandlers {
 
     public String entry(Properties params, Properties files) throws SQLException {
-        ResultSet rs = DbLoader.executeQuery("select * from parking");
-        rs.moveToInsertRow();
-        rs.updateString("vehicleno", params.getProperty("vehicleno"));
-        rs.updateString("vehicletype", params.getProperty("vehicletype"));
-        rs.updateString("dateofentry", params.getProperty("dateofentry"));
-        rs.updateString("employeeid", params.getProperty("empid"));
-        rs.updateString("timeofentry", params.getProperty("timeofentry"));
-        rs.updateString("parkingbay", params.getProperty("parkingbay"));
-        rs.updateString("location", params.getProperty("location"));
-        rs.insertRow();
-
-        // the ticket number is the id of the row that was just added
-        ResultSet last = DbLoader.executeQuery("select max(pid) pid from parking");
-        return last.next() ? String.valueOf(last.getInt("pid")) : Protocol.FAILED;
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO parking (vehicleno, vehicletype, dateofentry, employeeid, timeofentry, parkingbay, location) "
+                             + "VALUES (?, ?, ?, ?, ?, ?, ?)", Statement.RETURN_GENERATED_KEYS)) {
+            statement.setString(1, params.getProperty("vehicleno"));
+            statement.setString(2, params.getProperty("vehicletype"));
+            statement.setString(3, params.getProperty("dateofentry"));
+            statement.setString(4, params.getProperty("empid"));
+            statement.setString(5, params.getProperty("timeofentry"));
+            statement.setString(6, params.getProperty("parkingbay"));
+            statement.setString(7, params.getProperty("location"));
+            statement.executeUpdate();
+            try (ResultSet keys = statement.getGeneratedKeys()) {
+                return keys.next() ? String.valueOf(keys.getInt(1)) : Protocol.FAILED;
+            }
+        }
     }
 
     public String exit(Properties params, Properties files) throws SQLException {
-        int ptid = Integer.parseInt(params.getProperty("ptid"));
-        ResultSet rs = DbLoader.executeQuery("select * from parking where pid = " + ptid);
-        if (!rs.next()) {
-            return Protocol.FAILED;
+        int ticketNo = Integer.parseInt(params.getProperty("ptid"));
+        int rent = Integer.parseInt(params.getProperty("rent"));
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE parking SET dateofexit = ?, timeofexit = ?, rent = ? WHERE pid = ?")) {
+            statement.setString(1, params.getProperty("exitdate"));
+            statement.setString(2, params.getProperty("exittime"));
+            statement.setInt(3, rent);
+            statement.setInt(4, ticketNo);
+            return statement.executeUpdate() == 1 ? Protocol.SUCCESS : Protocol.FAILED;
         }
-        rs.updateString("dateofexit", params.getProperty("exitdate"));
-        rs.updateString("timeofexit", params.getProperty("exittime"));
-        rs.updateInt("rent", Integer.parseInt(params.getProperty("rent")));
-        rs.updateRow();
-        return Protocol.SUCCESS;
     }
 
     public String ticketInfo(Properties params, Properties files) throws SQLException {
-        int ptid = Integer.parseInt(params.getProperty("ptid"));
-        ResultSet rs = DbLoader.executeQuery("SELECT * FROM parking inner join vehiclerent on parking.vehicletype = vehiclerent.vehicletype where pid = " + ptid);
-        if (!rs.next()) {
-            return Protocol.FAILED;
+        int ticketNo = Integer.parseInt(params.getProperty("ptid"));
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT p.vehicleno, p.vehicletype, p.dateofentry, p.timeofentry, p.location, v.rentperhour "
+                             + "FROM parking p INNER JOIN vehiclerent v ON p.vehicletype = v.vehicletype WHERE p.pid = ?")) {
+            statement.setInt(1, ticketNo);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return Protocol.FAILED;
+                }
+                return String.join(Protocol.TILDE,
+                        result.getString("vehicleno"),
+                        result.getString("vehicletype"),
+                        result.getString("dateofentry"),
+                        result.getString("timeofentry"),
+                        result.getString("location"),
+                        String.valueOf(result.getInt("rentperhour")));
+            }
         }
-        return String.join(Protocol.TILDE,
-                rs.getString("vehicleno"),
-                rs.getString("vehicletype"),
-                rs.getString("dateofentry"),
-                rs.getString("timeofentry"),
-                rs.getString("location"),
-                String.valueOf(rs.getInt("rentperhour")));
     }
 
     public String bookedSlots(Properties params, Properties files) throws SQLException {
-        String parkingbay = params.getProperty("parkingbay");
         StringBuilder answer = new StringBuilder();
-        ResultSet rs = DbLoader.executeQuery("select * from parking where parkingbay ='" + parkingbay + "' and dateofexit IS NULL and timeofexit IS NULL");
-        while (rs.next()) {
-            answer.append(String.join(Protocol.HASH,
-                            rs.getString("location"),
-                            rs.getString("vehicleno"),
-                            rs.getString("dateofentry"),
-                            rs.getString("timeofentry"),
-                            rs.getString("employeeid")))
-                    .append(Protocol.TILDE);
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT location, vehicleno, dateofentry, timeofentry, employeeid FROM parking "
+                             + "WHERE parkingbay = ? AND dateofexit IS NULL AND timeofexit IS NULL")) {
+            statement.setString(1, params.getProperty("parkingbay"));
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    answer.append(String.join(Protocol.HASH,
+                                    result.getString("location"),
+                                    result.getString("vehicleno"),
+                                    result.getString("dateofentry"),
+                                    result.getString("timeofentry"),
+                                    result.getString("employeeid")))
+                            .append(Protocol.TILDE);
+                }
+            }
         }
         return answer.toString();
     }
@@ -76,10 +95,16 @@ public class ParkingHandlers {
     public String dailySale(Properties params, Properties files) throws SQLException {
         String today = new SimpleDateFormat(Protocol.DATE_FORMAT).format(new Date());
         StringBuilder answer = new StringBuilder();
-        ResultSet rs = DbLoader.executeQuery("SELECT parkingbay,sum(rent) rent FROM parking where dateofentry = '" + today + "' group by parkingbay ");
-        while (rs.next()) {
-            answer.append(rs.getString("parkingbay")).append(Protocol.FIELD)
-                    .append(rs.getString("rent")).append(Protocol.ROW);
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT parkingbay, SUM(rent) AS rent FROM parking WHERE dateofentry = ? GROUP BY parkingbay")) {
+            statement.setString(1, today);
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    answer.append(result.getString("parkingbay")).append(Protocol.FIELD)
+                            .append(result.getString("rent")).append(Protocol.ROW);
+                }
+            }
         }
         return answer.toString();
     }

@@ -3,45 +3,50 @@ package com.parking.server.handler;
 import com.parking.common.Protocol;
 import com.parking.server.DbLoader;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.Properties;
 
 /** Rent per hour of each vehicle type. */
 public class RentHandlers {
 
     public String addRent(Properties params, Properties files) throws SQLException {
-        String vehicletype = params.getProperty("vehicletype");
-        int rentperhour = Integer.parseInt(params.getProperty("rentperhour"));
-
-        ResultSet rs = DbLoader.executeQuery("select * from vehiclerent where vehicletype ='" + vehicletype + "'");
-        if (rs.next()) {
-            return Protocol.DUPLICATE;
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO vehiclerent (vehicletype, rentperhour) VALUES (?, ?)")) {
+            statement.setString(1, params.getProperty("vehicletype"));
+            statement.setInt(2, Integer.parseInt(params.getProperty("rentperhour")));
+            statement.executeUpdate();
+            return Protocol.SUCCESS;
+        } catch (SQLIntegrityConstraintViolationException e) {
+            if (e.getErrorCode() == 1062) {
+                return Protocol.DUPLICATE;
+            }
+            throw e;
         }
-        rs.moveToInsertRow();
-        rs.updateString("vehicletype", vehicletype);
-        rs.updateInt("rentperhour", rentperhour);
-        rs.insertRow();
-        return Protocol.SUCCESS;
     }
 
     public String getRents(Properties params, Properties files) throws SQLException {
         StringBuilder answer = new StringBuilder();
-        ResultSet rs = DbLoader.executeQuery("select * from vehiclerent");
-        while (rs.next()) {
-            answer.append(rs.getString("vehicletype")).append(Protocol.COMMA)
-                    .append(rs.getString("rentperhour")).append(Protocol.ROW);
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement("SELECT vehicletype, rentperhour FROM vehiclerent");
+             ResultSet result = statement.executeQuery()) {
+            while (result.next()) {
+                answer.append(result.getString("vehicletype")).append(Protocol.COMMA)
+                        .append(result.getInt("rentperhour")).append(Protocol.ROW);
+            }
         }
         return answer.toString();
     }
 
     public String deleteRent(Properties params, Properties files) throws SQLException {
-        String vehicletype = params.getProperty("vehicletype");
-        ResultSet rs = DbLoader.executeQuery("select * from vehiclerent where vehicletype = '" + vehicletype + "'");
-        if (!rs.next()) {
-            return Protocol.FAILED;
+        try (Connection connection = DbLoader.openConnection();
+             PreparedStatement statement = connection.prepareStatement("DELETE FROM vehiclerent WHERE vehicletype = ?")) {
+            statement.setString(1, params.getProperty("vehicletype"));
+            return statement.executeUpdate() == 1 ? Protocol.SUCCESS : Protocol.FAILED;
         }
-        rs.deleteRow();
-        return Protocol.SUCCESS;
     }
 }
