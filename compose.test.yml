@@ -1,0 +1,19 @@
+# Disposable database for integration tests; never mounts application data.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: parking-test-root
+      MYSQL_DATABASE: parking_test
+      MYSQL_USER: parking_test
+      MYSQL_PASSWORD: parking-test-password
+    ports:
+      - "127.0.0.1:3307:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
