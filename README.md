@@ -83,13 +83,71 @@ to open a bay, select a free slot, and later exit the vehicle using its ticket n
 
 ## Tests
 
+Run the 12 unit tests without a database:
+
 ```sh
 ./mvnw test
 ```
 
-Windows: `.\mvnw.cmd test`. Once dependencies are cached, `./mvnw -o test` runs offline.
-The suite has **12 unit tests** covering bay layouts, ticket construction, response parsing,
-rent calculation, and observer notifications. These tests do not require MySQL or a printer.
+Run the MySQL integration tests with Docker Desktop or Docker Engine running:
+
+```sh
+docker compose -f compose.test.yml up -d --wait
+./mvnw -Pintegration verify
+docker compose -f compose.test.yml down
+```
+
+On Windows, replace `./mvnw` with `.\mvnw.cmd`. The integration profile runs the unit tests,
+packages the application, and runs the database tests with Maven Failsafe. It fails if MySQL is
+unavailable; tests are never silently skipped. Reports are in `target/surefire-reports/` and
+`target/failsafe-reports/`.
+
+The 20 integration tests exercise the public server handlers against an isolated MySQL 8.4
+database exposed on `127.0.0.1:3307`. Its data is
+disposable. Test defaults are database `parking_test`, user `parking_test`, and password
+`parking-test-password`; these are test-only credentials. The tests initialize the real application
+schema in that database and reset its tables between cases. They exercise login, password changes,
+employee creation, rate management, vehicle entry/exit, daily sales, and SQL injection attempts.
+
+For a separate disposable MySQL instance, set `PARKING_TEST_DB_URL`, `PARKING_TEST_DB_USER`, and
+`PARKING_TEST_DB_PASSWORD`. The JDBC URL must select a database named `parking_test`; never point
+these settings at application data. Integration tests set their own `db.*` properties and do not
+use your application's connection settings.
+
+## CI/CD
+
+GitHub Actions runs on pull requests, pushes to `main`, version tags (`v*`), and manual dispatches.
+It compiles and runs unit and real-MySQL integration tests on **JDK 17 and 21**, then uploads the
+test reports. Only after both Java builds pass does it produce a source distribution archive.
+A `v*` tag also publishes that verified archive as a GitHub Release; publishing uses the workflow's
+built-in token. No deployment server or external secrets are required.
+
+The source archive includes the Maven wrapper, schema, and project-local dependency. Unzip it and
+follow the run instructions above. This pipeline delivers source releases rather than a native
+installer; running the application still requires a JDK, Maven dependency downloads, and MySQL.
+
+## Bugs fixed
+
+- **SQL injection:** every server query and mutation uses a prepared statement; request values are
+  bound as data, including names, passwords, vehicle types, and bay names.
+- **Leaked database resources:** connections, statements, and result sets are closed after each operation.
+- **Incorrect ticket numbers under concurrent entry:** tickets use JDBC-generated keys from their own
+  insert instead of reading the largest ID in the table.
+- **Duplicate employee IDs:** creation checks the supplied ID and handles duplicate-key rejection.
+- **Mobile-number overflow:** 10-digit numbers use `long` rather than `int`.
+- **Photo upload paths:** filesystem paths use platform-independent Java APIs.
+- **Empty daily sales:** a null sales total is shown as zero.
+- **Server lifecycle and navigation:** stopping an unstarted server is guarded, the welcome screen
+  continues to login, and the unavailable SMS implementation is replaced by console output.
+
+## Design patterns
+
+- **Strategy:** `ParkingServer` maps each URL to a `RequestHandler` method, keeping request dispatch
+  separate from the four feature handler classes.
+- **Builder:** `ParkingTicket.Builder` names the ticket fields and adds the generated ticket number
+  after the server records the entry.
+- **Observer:** `ParkingSubject` notifies the bay screen after a successful vehicle exit so it can
+  refresh occupancy without the exit screen depending on a specific bay controller.
 
 ## Practical notes
 
@@ -98,19 +156,8 @@ rent calculation, and observer notifications. These tests do not require MySQL o
   the error is logged in the client terminal.
 - Charges use completed hours with a one-hour minimum: 25 and 119 minutes both cost one hourly
   rate; 125 minutes cost two.
-- This remains a demonstration: passwords are stored in plain text, HTTP operations lack server-side
-  authorization, and SQL needs further hardening. Logout and employee deletion are not implemented.
-  Closing the exit window without completing an exit leaves the bay hidden; reopen it from employee home.
-
-## Troubleshooting
-
-| Symptom | Check |
-|---|---|
-| Java is missing or its version is wrong | Check `JAVA_HOME` and `java -version`. |
-| MySQL access denied | Match `db.user` / `db.password` to your account; keep its existing password. |
-| Connection refused or login fails | Start MySQL, import the schema, and click **start server**. |
-| Port 8888 is already in use | Stop the other listener before starting this server. |
-| Wrapper permission denied on macOS/Linux | Run `chmod +x mvnw`, then retry. |
-| Ticket lookup fails after entry | Ensure a rate exists for the vehicle type. |
+- Passwords remain plain text and HTTP operations do not enforce server-side authorization.
+- Logout and employee deletion are not implemented. Closing the exit window without completing an
+  exit leaves the bay hidden; reopen it from employee home.
 
 Class diagrams are available in [`docs/uml/`](docs/uml/).
