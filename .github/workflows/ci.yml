@@ -1,25 +1,101 @@
-name: Java Maven CI
+name: Build, test, and release
 
 on:
-  push:
-    branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
+  verify:
+    name: Verify on Java ${{ matrix.java }}
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: parking-test-root
+          MYSQL_DATABASE: parking_test
+          MYSQL_USER: parking_test
+          MYSQL_PASSWORD: parking-test-password
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pparking-test-root --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+          --health-start-period=20s
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
           cache: maven
+      - name: Unit tests, MySQL integration tests, and package
+        run: ./mvnw --batch-mode --no-transfer-progress -Pintegration clean verify
+      - name: Save test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-java-${{ matrix.java }}
+          path: |
+            target/surefire-reports/
+            target/failsafe-reports/
+          if-no-files-found: warn
 
-      - name: Build and run tests
-        run: mvn -B clean verify
+  distribution:
+    name: Package verified source distribution
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Create source archive
+        run: git archive --format=zip --prefix=smart-parking/ --output=smart-parking-source.zip HEAD
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source-distribution
+          path: smart-parking-source.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish tagged release
+    needs: distribution
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: source-distribution
+          path: release
+      - name: Publish verified source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release/smart-parking-source.zip --clobber
+          else
+            gh release create "$RELEASE_TAG" release/smart-parking-source.zip \
+              --verify-tag --title "$RELEASE_TAG" --generate-notes
+          fi
